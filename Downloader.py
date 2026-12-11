@@ -24,14 +24,18 @@ def refresh_path():
 
 refresh_path()
 root = tk.Tk()
-root.title('YouTube MP4 Downloader')
-root.geometry('650x500')
+root.title('YouTube Downloader')
+root.geometry('650x550')
 root.minsize(540, 430)
 frame = ttk.Frame(root, padding=15)
 frame.pack(fill='both', expand=True)
 ttk.Label(frame, text='YouTube 영상 주소').pack(anchor='w')
 url = ttk.Entry(frame)
 url.pack(fill='x', pady=(4, 12))
+ttk.Label(frame, text='다운로드 형식').pack(anchor='w')
+download_format = tk.StringVar(value='MP4')
+format_box = ttk.Combobox(frame, textvariable=download_format, values=('MP4', 'MP3'), state='readonly')
+format_box.pack(fill='x', pady=(4, 12))
 ttk.Label(frame, text='다운로드 화질').pack(anchor='w')
 quality_row = ttk.Frame(frame)
 quality_row.pack(fill='x', pady=(4, 12))
@@ -41,6 +45,7 @@ quality_box.pack(side='left', fill='x', expand=True)
 quality_button = ttk.Button(quality_row, text='화질 목록 조회')
 quality_button.pack(side='left', padx=(5, 0))
 quality_address = None
+quality_lookup_in_progress = False
 ttk.Label(frame, text='저장 폴더').pack(anchor='w')
 folder_row = ttk.Frame(frame)
 folder_row.pack(fill='x', pady=(4, 12))
@@ -60,13 +65,14 @@ def log(text):
 
 
 def poll():
-    global quality_address
+    global quality_address, quality_lookup_in_progress
     try:
         while True:
             kind, text = messages.get_nowait()
             if kind == 'qualities':
                 address, heights = text
-                quality_button.configure(state='normal')
+                quality_lookup_in_progress = False
+                quality_button.configure(state='normal' if download_format.get() == 'MP4' else 'disabled')
                 if address == url.get().strip():
                     quality_address = address
                     quality_box.configure(values=['최고 화질'] + [f'{h}p' for h in heights])
@@ -76,7 +82,8 @@ def poll():
                     log('주소가 변경되어 조회한 화질 목록을 적용하지 않았습니다.')
                 continue
             if kind == 'quality_error':
-                quality_button.configure(state='normal')
+                quality_lookup_in_progress = False
+                quality_button.configure(state='normal' if download_format.get() == 'MP4' else 'disabled')
             if kind == 'done':
                 button.configure(state='normal')
             log(text)
@@ -85,12 +92,15 @@ def poll():
     root.after(150, poll)
 
 
-def run_download(address, destination, executable, height):
-    limit = f'[height<={height}]' if height else ''
-    selector = f'bv*{limit}+ba/b{limit}'
-    args = [executable, '--newline', '--no-playlist', '-f',
-            selector, '--merge-output-format', 'mp4', '--remux-video', 'mp4',
-            '-P', destination, '--', address]
+def run_download(address, destination, executable, height, selected_format):
+    args = [executable, '--newline', '--no-playlist']
+    if selected_format == 'MP3':
+        args += ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3']
+    else:
+        limit = f'[height<={height}]' if height else ''
+        selector = f'bv*{limit}+ba/b{limit}'
+        args += ['-f', selector, '--merge-output-format', 'mp4', '--remux-video', 'mp4']
+    args += ['-P', destination, '--', address]
     try:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding='utf-8', errors='replace',
@@ -131,6 +141,7 @@ def fetch_qualities(address, executable):
 
 
 def lookup_qualities():
+    global quality_lookup_in_progress
     address = url.get().strip()
     if not valid_address(address):
         return
@@ -138,12 +149,20 @@ def lookup_qualities():
     if not executable:
         messagebox.showerror('설치 필요', 'yt-dlp를 찾을 수 없습니다. 설치 후 프로그램을 다시 실행하세요.')
         return
+    quality_lookup_in_progress = True
     quality_button.configure(state='disabled')
     log('영상의 화질 목록을 조회합니다...')
     threading.Thread(target=fetch_qualities, args=(address, executable), daemon=True).start()
 
 
 quality_button.configure(command=lookup_qualities)
+
+
+def update_format(event=None):
+    is_video = download_format.get() == 'MP4'
+    quality_box.configure(state='readonly' if is_video else 'disabled')
+    quality_button.configure(state='normal' if is_video and not quality_lookup_in_progress else 'disabled')
+    button.configure(text=f'{download_format.get()} 다운로드')
 
 
 def start():
@@ -157,17 +176,22 @@ def start():
     if not os.path.isdir(folder.get()):
         messagebox.showerror('폴더 오류', '존재하는 저장 폴더를 선택하세요.')
         return
-    if quality.get() != '최고 화질' and quality_address != address:
+    selected_format = download_format.get()
+    if selected_format == 'MP3' and not shutil.which('ffmpeg'):
+        messagebox.showerror('설치 필요', 'MP3 변환에 필요한 ffmpeg를 찾을 수 없습니다. 설치 후 프로그램을 다시 실행하세요.')
+        return
+    if selected_format == 'MP4' and quality.get() != '최고 화질' and quality_address != address:
         messagebox.showerror('화질 확인', '주소가 변경되었습니다. 화질 목록을 다시 조회하거나 최고 화질을 선택하세요.')
         return
-    height = int(quality.get()[:-1]) if quality.get() != '최고 화질' else None
+    height = int(quality.get()[:-1]) if selected_format == 'MP4' and quality.get() != '최고 화질' else None
     button.configure(state='disabled')
     log('다운로드를 시작합니다...')
-    threading.Thread(target=run_download, args=(address, folder.get(), executable, height), daemon=True).start()
+    threading.Thread(target=run_download, args=(address, folder.get(), executable, height, selected_format), daemon=True).start()
 
 
 button = ttk.Button(frame, text='MP4 다운로드', command=start)
 button.pack(anchor='w')
+format_box.bind('<<ComboboxSelected>>', update_format)
 ttk.Label(frame, text='다운로드 및 사용 권한과 YouTube 이용약관을 확인하세요.').pack(anchor='w', pady=(8, 0))
 root.after(150, poll)
 root.mainloop()
