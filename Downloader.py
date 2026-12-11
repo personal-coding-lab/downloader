@@ -92,14 +92,24 @@ def poll():
     root.after(150, poll)
 
 
+def runtime_options(executable):
+    # yt-dlp enables Deno by default, but Node.js must be enabled explicitly.
+    executable_dir = os.path.dirname(executable)
+    if shutil.which('deno') or os.path.isfile(os.path.join(executable_dir, 'deno.exe')):
+        return []
+    if shutil.which('node') or os.path.isfile(os.path.join(executable_dir, 'node.exe')):
+        return ['--js-runtimes', 'node']
+    return []
+
+
 def run_download(address, destination, executable, height, selected_format):
-    args = [executable, '--newline', '--no-playlist']
+    args = [executable, '--newline', '--no-playlist'] + runtime_options(executable)
     if selected_format == 'MP3':
         args += ['-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3']
     else:
         limit = f'[height<={height}]' if height else ''
-        selector = f'bv*{limit}+ba/b{limit}'
-        args += ['-f', selector, '--merge-output-format', 'mp4', '--remux-video', 'mp4']
+        selector = f'bv{limit}+ba/b{limit}'
+        args += ['-f', selector, '-S', 'res', '--merge-output-format', 'mp4', '--remux-video', 'mp4']
     args += ['-P', destination, '--', address]
     try:
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -124,13 +134,16 @@ def valid_address(address):
 
 def fetch_qualities(address, executable):
     try:
-        result = subprocess.run([executable, '--dump-single-json', '--no-playlist', '--', address],
+        args = [executable, '--dump-single-json', '--no-playlist'] + runtime_options(executable) + ['--', address]
+        result = subprocess.run(args,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 encoding='utf-8', errors='replace',
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode:
             messages.put(('quality_error', f'화질 조회 실패: {result.stderr.strip()}'))
             return
+        if result.stderr.strip():
+            messages.put(('log', result.stderr.strip()))
         info = json.loads(result.stdout)
         heights = sorted({f['height'] for f in info.get('formats', [])
                           if f.get('vcodec') not in (None, 'none')
@@ -177,9 +190,13 @@ def start():
         messagebox.showerror('폴더 오류', '존재하는 저장 폴더를 선택하세요.')
         return
     selected_format = download_format.get()
-    if selected_format == 'MP3' and not shutil.which('ffmpeg'):
-        messagebox.showerror('설치 필요', 'MP3 변환에 필요한 ffmpeg를 찾을 수 없습니다. 설치 후 프로그램을 다시 실행하세요.')
+    if not shutil.which('ffmpeg'):
+        messagebox.showerror('설치 필요', '고화질 영상 합치기와 MP3 변환에 필요한 ffmpeg를 찾을 수 없습니다. 설치 후 프로그램을 다시 실행하세요.')
         return
+    executable_dir = os.path.dirname(executable)
+    if not any(shutil.which(name) or os.path.isfile(os.path.join(executable_dir, name + '.exe'))
+               for name in ('deno', 'node')):
+        log('경고: Deno 또는 Node.js를 찾을 수 없습니다. 일부 YouTube 화질이 표시되지 않을 수 있습니다.')
     if selected_format == 'MP4' and quality.get() != '최고 화질' and quality_address != address:
         messagebox.showerror('화질 확인', '주소가 변경되었습니다. 화질 목록을 다시 조회하거나 최고 화질을 선택하세요.')
         return
